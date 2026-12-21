@@ -73,8 +73,24 @@ The API writes rows to `notification_event`; the sidecar dispatches on
    copied). Subject: `SR Request #<n>-For <member>-Service Date: <date>`,
    using the legacy `requestNumber` when present, otherwise the DB id.
 4. Repeat opens for the same SR get an ordinal subject prefix (`2nd`, `3rd`,
-   `4th`) and a `SECOND REQUEST` style body prefix; legacy SRs count their
-   presumed-sent original.
+   … `10th`) and a `SECOND REQUEST` style body prefix; legacy SRs count their
+   presumed-sent original. The count covers `open` and the three nudge types
+   below, and leaves out emails that reached nobody (empty `recipients`).
+
+### `two_week_nudge`, `one_week_nudge`, `last_chance` — ride still unfilled
+
+Automatic repeats of the `open` email, with the same recipients and template.
+They are queued at 5 AM Eastern by `evt_queue_open_ride_nudges` in village-green
+(migration 0042), which holds the rule for who gets one and when.
+
+- The two nudges use the same ordinals as `open`. A last chance has
+  `Last chance` in the subject and `LAST CHANCE` in the body instead.
+- A request that is no longer `Open` is **marked sent without emailing**.
+- `payload = '{"sendBefore": "YYYY-MM-DD"}'` is a civil Eastern date. On or
+  after it the row is **marked failed without emailing**. For a last chance it is
+  the day the member is called, because the email must come before the call.
+- A last chance that can't be sent logs `LAST CHANCE NOT SENT for SR #…`. An
+  Azure alert matches that text, so don't reword it.
 
 ### `confirmed` — volunteer assigned
 

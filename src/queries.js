@@ -147,12 +147,16 @@ const GET_VOLUNTEERS_BY_CAPABILITY = `
   WHERE p.villageId = ? AND c.name = ?
 `;
 
+// Every email that asked volunteers for help with this request, sent by hand or
+// by the nudge job. A row marked sent with no recipients reached nobody (all
+// volunteers paused, or the request was filled first), so it doesn't count.
 const GET_PRIOR_OPEN_COUNT = `
   SELECT COUNT(*) AS priorCount
   FROM notification_event
   WHERE serviceRequestId = ?
-    AND eventType = 'open'
+    AND eventType IN ('open', 'two_week_nudge', 'one_week_nudge', 'last_chance')
     AND sentAt IS NOT NULL
+    AND COALESCE(JSON_LENGTH(recipients), 1) > 0
 `;
 
 module.exports = {

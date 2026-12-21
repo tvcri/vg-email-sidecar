@@ -130,8 +130,32 @@ function getCapabilityFromServiceType(serviceName) {
   return SERVICE_TYPE_TO_CAPABILITY[serviceName] || null;
 }
 
-const SUBJECT_ORDINALS = [null, '2nd', '3rd', '4th'];
-const BODY_ORDINALS = [null, 'SECOND REQUEST', 'THIRD REQUEST', 'FOURTH REQUEST'];
+const SUBJECT_ORDINALS = [null, '2nd', '3rd', '4th', '5th', '6th', '7th', '8th', '9th', '10th'];
+const BODY_ORDINALS = [null, 'SECOND', 'THIRD', 'FOURTH', 'FIFTH', 'SIXTH', 'SEVENTH', 'EIGHTH', 'NINTH', 'TENTH']
+  .map(word => word && `${word} REQUEST`);
+
+// Automatic repeats for a ride that is still Open, queued at 5 AM Eastern by
+// village-green's evt_queue_open_ride_nudges (migration 0042).
+const NUDGE_EVENT_TYPES = ['two_week_nudge', 'one_week_nudge', 'last_chance'];
+
+function isNudge(eventType) {
+  return NUDGE_EVENT_TYPES.includes(eventType);
+}
+
+// payload.sendBefore is a civil Eastern date set when the row was queued: for a
+// last chance, the day the member is called. A row without one is never sent.
+function nudgeExpired(event, today = easternToday()) {
+  const payload = typeof event.payload === 'string' ? JSON.parse(event.payload) : event.payload;
+  return !payload?.sendBefore || today >= payload.sendBefore;
+}
+
+// An Azure log alert matches the text LAST CHANCE NOT SENT. Keep it unchanged.
+async function failRequestEvent(event, reason) {
+  if (event.eventType === 'last_chance') {
+    console.error(`[${new Date().toISOString()}] LAST CHANCE NOT SENT for SR #${event.serviceRequestId}: ${reason}`);
+  }
+  await markNotificationFailed(event.id);
+}
 
 function getSubjectOrdinal(priorCount) {
   if (priorCount >= SUBJECT_ORDINALS.length) {
@@ -153,7 +177,7 @@ function buildSubject(baseSubject, isTestMode) {
   return isTestMode ? `[TEST] ${baseSubject}` : baseSubject;
 }
 
-async function buildOpenSubjectAndDescription({ subjectNumber, memberName, serviceDate, description, serviceRequestId, requestNumber, isTestMode, getPriorOpenCountFn }) {
+async function buildOpenSubjectAndDescription({ subjectNumber, memberName, serviceDate, description, serviceRequestId, requestNumber, isTestMode, getPriorOpenCountFn, isLastChance = false }) {
   const dbCount = await getPriorOpenCountFn(serviceRequestId);
   // Legacy SRs (non-null requestNumber) had their first notification in the old system;
   // add 1 so the ordinal accounts for that presumed-sent original.
@@ -163,8 +187,9 @@ async function buildOpenSubjectAndDescription({ subjectNumber, memberName, servi
     console.warn(`Unexpected prior open count: ${priorCount} for SR ${serviceRequestId}; no ordinal prefix applied`);
   }
 
-  const subjectOrdinal = SUBJECT_ORDINALS[priorCount] ?? null;
-  const bodyPrefix = BODY_ORDINALS[priorCount] ?? null;
+  // "Last chance" replaces the ordinal rather than joining it.
+  const subjectOrdinal = isLastChance ? 'Last chance' : SUBJECT_ORDINALS[priorCount] ?? null;
+  const bodyPrefix = isLastChance ? 'LAST CHANCE' : BODY_ORDINALS[priorCount] ?? null;
 
   const dateStr = formatDateForSubject(serviceDate);
   const baseSubject = `${subjectOrdinal ? subjectOrdinal + ' ' : ''}SR Request #${subjectNumber}-For ${memberName}-Service Date: ${dateStr}`;
@@ -190,7 +215,7 @@ function applyTestBanner(html, intendedList) {
 }
 
 function deriveRecipientsForEvent(eventType, requestData) {
-  if (eventType === 'open') {
+  if (eventType === 'open' || isNudge(eventType)) {
     return { sendToBccVolunteers: true, sendToVolunteer: false, sendToMember: false }
   }
   if (eventType === 'confirmed') {
@@ -522,9 +547,26 @@ async function pollOnce() {
 
       if (!requestData) {
         console.error(`Service request not found: ${event.serviceRequestId}`);
-        await markNotificationFailed(event.id);
+        await failRequestEvent(event, 'request not found');
         failed++;
         continue;
+      }
+
+      // Pending rows are durable, so re-check at send time (as reminders do).
+      // Filled or cancelled comes first: that is a normal outcome, not a miss.
+      if (isNudge(event.eventType)) {
+        if (requestData.status !== 'Open') {
+          console.log(`[${new Date().toISOString()}] SR #${requestData.id} is ${requestData.status}; skipping ${event.eventType}`);
+          await markNotificationSent(event.id, []);
+          sent++;
+          continue;
+        }
+        if (nudgeExpired(event)) {
+          console.warn(`[${new Date().toISOString()}] SR #${requestData.id}: too late to send ${event.eventType}`);
+          await failRequestEvent(event, 'too late to send');
+          failed++;
+          continue;
+        }
       }
 
       const routing = deriveRecipientsForEvent(event.eventType, requestData);
@@ -551,6 +593,7 @@ async function pollOnce() {
             requestNumber: requestData.requestNumber,
             isTestMode: recipients.isTestMode,
             getPriorOpenCountFn: getPriorOpenCount,
+            isLastChance: event.eventType === 'last_chance',
           });
           const openRequestData = openDescription !== requestData.description
             ? { ...requestData, description: openDescription }
@@ -570,11 +613,11 @@ async function pollOnce() {
             sent++;
           } else {
             console.error(`[${new Date().toISOString()}] Failed to send email: ${result.error}`);
-            await markNotificationFailed(event.id);
+            await failRequestEvent(event, result.error);
             failed++;
           }
         } else {
-          await markNotificationFailed(event.id);
+          await failRequestEvent(event, 'no volunteers to email');
           failed++;
         }
 
@@ -756,7 +799,7 @@ async function pollOnce() {
 
     } catch (error) {
       console.error(`[${new Date().toISOString()}] Error processing event ${event.id}:`, error.message);
-      await markNotificationFailed(event.id);
+      await failRequestEvent(event, error.message);
       failed++;
     }
   }
@@ -764,4 +807,4 @@ async function pollOnce() {
   console.log(`[${new Date().toISOString()}] Poll complete: ${sent} sent, ${failed} failed`);
 }
 
-module.exports = { pollOnce, resolveRecipientsForOpenRequest, deriveRecipientsForEvent, getSubjectOrdinal, getBodyOrdinalPrefix, buildSubject, buildOpenSubjectAndDescription, shouldSkipReminder, WELCOME_LOGO };
+module.exports = { pollOnce, resolveRecipientsForOpenRequest, deriveRecipientsForEvent, getSubjectOrdinal, getBodyOrdinalPrefix, buildSubject, buildOpenSubjectAndDescription, shouldSkipReminder, isNudge, nudgeExpired, WELCOME_LOGO };
