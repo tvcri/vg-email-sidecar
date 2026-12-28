@@ -53,9 +53,10 @@ test('getSubjectOrdinal returns 3rd for third send', () => {
 test('getSubjectOrdinal returns 4th for fourth send', () => {
   assert.equal(getSubjectOrdinal(3), '4th')
 })
-test('getSubjectOrdinal returns null for fifth or more send', () => {
-  assert.equal(getSubjectOrdinal(4), null)
-  assert.equal(getSubjectOrdinal(99), null)
+test('getSubjectOrdinal runs to 10th, then stops', () => {
+  assert.equal(getSubjectOrdinal(4), '5th')
+  assert.equal(getSubjectOrdinal(9), '10th')
+  assert.equal(getSubjectOrdinal(10), null)
 })
 
 // getBodyOrdinalPrefix
@@ -71,9 +72,10 @@ test('getBodyOrdinalPrefix returns THIRD REQUEST for third send', () => {
 test('getBodyOrdinalPrefix returns FOURTH REQUEST for fourth send', () => {
   assert.equal(getBodyOrdinalPrefix(3), 'FOURTH REQUEST')
 })
-test('getBodyOrdinalPrefix returns null for fifth or more send', () => {
-  assert.equal(getBodyOrdinalPrefix(4), null)
-  assert.equal(getBodyOrdinalPrefix(99), null)
+test('getBodyOrdinalPrefix runs to TENTH REQUEST, then stops', () => {
+  assert.equal(getBodyOrdinalPrefix(4), 'FIFTH REQUEST')
+  assert.equal(getBodyOrdinalPrefix(9), 'TENTH REQUEST')
+  assert.equal(getBodyOrdinalPrefix(10), null)
 })
 
 // buildSubject
